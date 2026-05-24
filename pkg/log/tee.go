@@ -28,5 +28,7 @@ func NewTee(tees []TeeOption, opts ...Option) *Logger {
 		)
 		cores = append(cores, core)
 	}
-	return &Logger{l: zap.New(zapcore.NewTee(cores...), opts...)}
+	l := zap.New(zapcore.NewTee(cores...), opts...)
+	al := zap.NewAtomicLevelAt(InfoLevel)
+	return &Logger{l: l, ls: l.Sugar(), al: &al}
 }

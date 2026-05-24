@@ -161,13 +161,21 @@ func ListenOnTCPRandomPort(ip string) (*net.TCPListener, error) {
 		Port: 0,
 	}
 	if len(ip) > 0 {
-		localAddr.IP = net.ParseIP(ip)
+		parsedIP := net.ParseIP(ip)
+		if parsedIP == nil {
+			return nil, perrors.Errorf("invalid IP address: %s", ip)
+		}
+		localAddr.IP = parsedIP
 	}
 
 	// on some containers, u can not bind an random port by the following clause.
 	// listener, err := net.Listen("tcp", ":0")
 
-	return net.ListenTCP("tcp4", &localAddr)
+	network := "tcp4"
+	if localAddr.IP.To4() == nil {
+		network = "tcp"
+	}
+	return net.ListenTCP(network, &localAddr)
 }
 
 // ListenOnUDPRandomPort an udp endpoint listening on a random port
@@ -177,10 +185,18 @@ func ListenOnUDPRandomPort(ip string) (*net.UDPConn, error) {
 		Port: 0,
 	}
 	if len(ip) > 0 {
-		localAddr.IP = net.ParseIP(ip)
+		parsedIP := net.ParseIP(ip)
+		if parsedIP == nil {
+			return nil, perrors.Errorf("invalid IP address: %s", ip)
+		}
+		localAddr.IP = parsedIP
 	}
 
-	return net.ListenUDP("udp4", &localAddr)
+	network := "udp4"
+	if localAddr.IP.To4() == nil {
+		network = "udp"
+	}
+	return net.ListenUDP(network, &localAddr)
 }
 
 // MatchIP is used to determine whether @pattern and @host:@port match, It's supports subnet/range
@@ -239,6 +255,9 @@ func matchIPRange(pattern, host, port string) bool {
 	}
 
 	ipAddress := strings.Split(host, splitCharacter)
+	if len(ipAddress) != len(mask) {
+		return false
+	}
 	for i := 0; i < len(mask); i++ {
 		if "*" == mask[i] || mask[i] == ipAddress[i] {
 			continue

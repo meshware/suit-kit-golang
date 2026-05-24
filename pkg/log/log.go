@@ -35,17 +35,21 @@ func InitLog() {
 	viper.SetDefault("log.level", "info")
 	level := viper.GetString("log.level")
 	logLevel := InfoLevel
-	if "debug" == strings.ToLower(level) {
+	switch strings.ToLower(level) {
+	case "debug":
 		logLevel = DebugLevel
-	}
-	if "info" == strings.ToLower(level) {
+	case "info":
 		logLevel = InfoLevel
-	}
-	if "error" == strings.ToLower(level) {
-		logLevel = ErrorLevel
-	}
-	if "warn" == strings.ToLower(level) {
+	case "warn", "warning":
 		logLevel = WarnLevel
+	case "error":
+		logLevel = ErrorLevel
+	case "panic":
+		logLevel = PanicLevel
+	case "fatal":
+		logLevel = FatalLevel
+	default:
+		logLevel = InfoLevel
 	}
 	fmt.Println("Set logLevel = " + level)
 	var options = make([]Option, 0)
@@ -127,9 +131,10 @@ func New(out io.Writer, level Level, opts ...Option) *Logger {
 			),
 		)
 	}
+	l := zap.New(core, opts...)
 	return &Logger{
-		l:  zap.New(core, opts...),
-		ls: zap.New(core, opts...).Sugar(),
+		l:  l,
+		ls: l.Sugar(),
 		al: &al,
 	}
 }

@@ -13,5 +13,7 @@ func NewMessage[T Event](event T, consumer func(e T)) *Message[T] {
 }
 
 func (m *Message[T]) Publish() {
-	m.consumer(m.event)
+	if m.consumer != nil {
+		m.consumer(m.event)
+	}
 }

@@ -134,14 +134,6 @@ func newTimeWheel(tickTime int64, ticks int, now int64) *TimeWheel {
 	return tw
 }
 
-func (tw *TimeWheel) getLeastOneTick(t int64) int64 {
-	result := time.Now().UnixMilli() + tw.tickTime
-	if t > result {
-		return t
-	}
-	return result
-}
-
 func (tw *TimeWheel) add(timeWork *TimeWork) bool {
 	currentTime := time.Now().UnixMilli()
 	timeDiff := timeWork.time - currentTime
@@ -158,6 +150,7 @@ func (tw *TimeWheel) add(timeWork *TimeWork) bool {
 	}
 	slotIndex := (int(count) + tw.index) % tw.ticks
 	timeSlot := tw.timeSlots[slotIndex]
+	timeWork.timeSlot = timeSlot
 	if timeSlot.add(timeWork, slotTime) {
 		logger.Printf("Task %s added to slot %d with expiration %d", timeWork.name, slotIndex, slotTime)
 		tw.queue <- timeSlot
@@ -175,13 +168,12 @@ func (tw *TimeWheel) advance(timestamp int64) {
 
 // TimeWork represents a scheduled task.
 type TimeWork struct {
-	name        string
-	time        int64
-	runnable    func()
-	afterRun    func(*TimeWork)
-	afterCancel func(*TimeWork)
-	timeSlot    *TimeSlot
-	state       int32 // 0: INIT, 1: CANCELLED, 2: EXPIRED
+	name     string
+	time     int64
+	runnable func()
+	afterRun func(*TimeWork)
+	timeSlot *TimeSlot
+	state    int32 // 0: INIT, 1: CANCELLED, 2: EXPIRED
 }
 
 const (
@@ -190,14 +182,13 @@ const (
 	EXPIRED   = 2
 )
 
-func newTimeWork(name string, time int64, runnable func(), afterRun, afterCancel func(*TimeWork)) *TimeWork {
+func newTimeWork(name string, time int64, runnable func(), afterRun func(*TimeWork)) *TimeWork {
 	return &TimeWork{
-		name:        name,
-		time:        time,
-		runnable:    runnable,
-		afterRun:    afterRun,
-		afterCancel: afterCancel,
-		state:       INIT,
+		name:     name,
+		time:     time,
+		runnable: runnable,
+		afterRun: afterRun,
+		state:    INIT,
 	}
 }
 
@@ -229,9 +220,7 @@ func (tw *TimeWork) IsCancelled() bool {
 func (tw *TimeWork) Cancel() bool {
 	if atomic.CompareAndSwapInt32(&tw.state, INIT, CANCELLED) {
 		logger.Printf("Cancelled task %s", tw.name)
-		if tw.afterCancel != nil {
-			tw.afterCancel(tw)
-		}
+		tw.remove()
 		return true
 	}
 	return false
@@ -251,7 +240,6 @@ type TimeScheduler struct {
 	timeWheel     *TimeWheel
 	flying        chan *TimeWork
 	working       chan *TimeWork
-	cancels       chan *TimeWork
 	tasks         int64
 	started       int32
 	ctx           context.Context
@@ -272,7 +260,6 @@ func NewTimeScheduler(prefix string, tickTime int64, ticks, workerThreads int) *
 		timeWheel:     newTimeWheel(tickTime, ticks, time.Now().UnixMilli()),
 		flying:        make(chan *TimeWork, 1000),
 		working:       make(chan *TimeWork, 1000),
-		cancels:       make(chan *TimeWork, 1000),
 		ctx:           ctx,
 		cancelFunc:    cancel,
 	}
@@ -291,7 +278,7 @@ func (ts *TimeScheduler) Start() {
 func (ts *TimeScheduler) Close() {
 	if atomic.CompareAndSwapInt32(&ts.started, 1, 0) {
 		logger.Println("Closing scheduler")
-		ts.cancel()
+		ts.cancelFunc()
 	}
 }
 
@@ -299,7 +286,7 @@ func (ts *TimeScheduler) Add(name string, time int64, runnable func()) Timeout {
 	if runnable == nil {
 		return nil
 	}
-	tw := newTimeWork(name, time, runnable, ts.afterRun, ts.afterCancel)
+	tw := newTimeWork(name, time, runnable, ts.afterRun)
 	return ts.add(tw)
 }
 
@@ -309,7 +296,7 @@ func (ts *TimeScheduler) Delay(name string, delay int64, runnable func()) Timeou
 	}
 	t := time.Now().UnixMilli() + delay
 	logger.Printf("Scheduling delay task %s: delay=%d, scheduled=%d", name, delay, t)
-	tw := newTimeWork(name, t, runnable, ts.afterRun, ts.afterCancel)
+	tw := newTimeWork(name, t, runnable, ts.afterRun)
 	return ts.add(tw)
 }
 
@@ -321,7 +308,7 @@ func (ts *TimeScheduler) AddTask(task TimeTask) Timeout {
 	if _, ok := task.(*DelayTask); ok {
 		t = time.Now().UnixMilli() + t
 	}
-	tw := newTimeWork(task.GetName(), t, task.Run, ts.afterRun, ts.afterCancel)
+	tw := newTimeWork(task.GetName(), t, task.Run, ts.afterRun)
 	return ts.add(tw)
 }
 
@@ -334,23 +321,6 @@ func (ts *TimeScheduler) add(timeWork *TimeWork) Timeout {
 
 func (ts *TimeScheduler) afterRun(tw *TimeWork) {
 	atomic.AddInt64(&ts.tasks, -1)
-}
-
-func (ts *TimeScheduler) afterCancel(tw *TimeWork) {
-	atomic.AddInt64(&ts.tasks, -1)
-	ts.cancels <- tw
-}
-
-func (ts *TimeScheduler) cancel() {
-	for {
-		select {
-		case tw := <-ts.cancels:
-			logger.Printf("Processing cancellation for task %s", tw.name)
-			tw.remove()
-		default:
-			return
-		}
-	}
 }
 
 func (ts *TimeScheduler) supply() {
@@ -381,7 +351,6 @@ func (ts *TimeScheduler) processQueue() {
 			currentTime := time.Now().UnixMilli()
 			if slot.expiration <= currentTime {
 				logger.Printf("Processing slot with expiration %d at %d", slot.expiration, currentTime)
-				ts.cancel()
 				ts.supply()
 				slot.flush(func(tw *TimeWork) {
 					if !tw.IsCancelled() {
@@ -399,10 +368,14 @@ func (ts *TimeScheduler) processQueue() {
 				}
 			}
 		default:
-			ts.cancel()
 			ts.supply()
-			time.Sleep(time.Duration(ts.timeWheel.tickTime) * time.Millisecond)
-			ts.timeWheel.advance(time.Now().UnixMilli())
+			select {
+			case <-ts.ctx.Done():
+				logger.Println("Queue processor shutting down")
+				return
+			case <-time.After(time.Duration(ts.timeWheel.tickTime) * time.Millisecond):
+				ts.timeWheel.advance(time.Now().UnixMilli())
+			}
 		}
 	}
 }

@@ -29,6 +29,7 @@ type GoPublisher[T Event] struct {
 	Group    *PublisherGroup[T]
 	Polling  *Dispatcher[T]
 	Handlers map[interface{}]EventHandler[T]
+	mu       sync.RWMutex
 	Consumer func(event T)
 }
 
@@ -43,6 +44,8 @@ func NewGoPublisher[T Event](name string, group *PublisherGroup[T]) *GoPublisher
 
 func (gp *GoPublisher[T]) AddHandler(handler EventHandler[T]) bool {
 	if handler != nil {
+		gp.mu.Lock()
+		defer gp.mu.Unlock()
 		gp.Handlers[handler] = handler
 		return true
 	} else {
@@ -52,6 +55,8 @@ func (gp *GoPublisher[T]) AddHandler(handler EventHandler[T]) bool {
 
 func (gp *GoPublisher[T]) RemoveHandler(handler EventHandler[T]) bool {
 	if handler != nil {
+		gp.mu.Lock()
+		defer gp.mu.Unlock()
 		delete(gp.Handlers, handler)
 		return true
 	} else {
@@ -60,6 +65,8 @@ func (gp *GoPublisher[T]) RemoveHandler(handler EventHandler[T]) bool {
 }
 
 func (gp *GoPublisher[T]) Size() int {
+	gp.mu.RLock()
+	defer gp.mu.RUnlock()
 	return len(gp.Handlers)
 }
 
@@ -72,6 +79,8 @@ func (gp *GoPublisher[T]) OfferWithTimeout(event T, duration time.Duration) bool
 }
 
 func (gp *GoPublisher[T]) publish(event T) {
+	gp.mu.RLock()
+	defer gp.mu.RUnlock()
 	if event.GetTarget() != nil {
 		handler := gp.Handlers[event.GetTarget()]
 		if handler != nil {
@@ -98,7 +107,7 @@ func (gp *GoPublisher[T]) Start(ctx context.Context) error {
 func (gp *GoPublisher[T]) Stop(ctx context.Context) error {
 	//移除，防止保留大量的无用的发布器
 	gp.Group.remove(gp.Name)
-	return gp.Polling.Stop(ctx)
+	return nil
 }
 
 type PublisherGroup[T Event] struct {
@@ -138,6 +147,9 @@ func (pg *PublisherGroup[T]) remove(name string) *GoPublisher[T] {
 	defer pg.mu.Unlock()
 	publisher := pg.publishers[name]
 	delete(pg.publishers, name)
+	if len(pg.publishers) == 0 && pg.dispatcher != nil {
+		pg.dispatcher.Stop(context.Background())
+	}
 	return publisher
 }
 

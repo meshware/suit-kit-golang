@@ -1,5 +1,7 @@
 package event
 
+import "sync"
+
 type EventBus[T Event] interface {
 	GetPublisherByConfig(group, name string, config *PublisherConfig) Publisher[T]
 	GetPublisher(group, name string) Publisher[T]
@@ -8,6 +10,7 @@ type EventBus[T Event] interface {
 type GoEventBus[T Event] struct {
 	EventBus[T]
 	Publishers map[string]*PublisherGroup[T]
+	mu         sync.RWMutex
 }
 
 func NewGoEventBus[T Event]() *GoEventBus[T] {
@@ -24,6 +27,8 @@ func (geb *GoEventBus[T]) GetPublisherByConfig(group, name string, config *Publi
 	if len(group) == 0 || len(name) == 0 {
 		return nil
 	}
+	geb.mu.Lock()
+	defer geb.mu.Unlock()
 	if _, ok := geb.Publishers[group]; !ok {
 		geb.Publishers[group] = NewPublisherGroup[T](name, config)
 	}

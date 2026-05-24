@@ -12,7 +12,10 @@ type PredicateEventHandler[T Event] struct {
 }
 
 func (pe *PredicateEventHandler[T]) Handler(event T) {
-	if pe.PredicateFunc(event) {
+	if pe.PredicateFunc != nil && !pe.PredicateFunc(event) {
+		return
+	}
+	if pe.EventHandler != nil {
 		pe.EventHandler.Handler(event)
 	}
 }

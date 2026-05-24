@@ -52,13 +52,17 @@ func NewRotateByTime(cfg *RotateConfig) io.Writer {
 		rotatelogs.WithLinkName(cfg.Filename),
 	}
 	if !cfg.LocalTime {
-		rotatelogs.WithClock(rotatelogs.UTC)
+		opts = append(opts, rotatelogs.WithClock(rotatelogs.UTC))
 	}
 	filename := strings.SplitN(cfg.Filename, ".", 2)
-	l, _ := rotatelogs.New(
-		filename[0]+".%Y-%m-%d-%H-%M-%S."+filename[1],
-		opts...,
-	)
+	pattern := cfg.Filename + ".%Y-%m-%d-%H-%M-%S"
+	if len(filename) == 2 {
+		pattern = filename[0] + ".%Y-%m-%d-%H-%M-%S." + filename[1]
+	}
+	l, err := rotatelogs.New(pattern, opts...)
+	if err != nil {
+		return nil
+	}
 	return l
 }
 
